@@ -3,8 +3,8 @@
 Contributors: addonsorg
 Tags: pdf elementor, elementor form pdf, elementor pdf, elementor forms pdf, pdf builder, pdf generator
 Requires at least: 2.0
-Tested up to: 7.1
-Stable tag: 7.2.0
+Tested up to: 7.2
+Stable tag: 7.2.1
 Requires PHP: 7.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -179,6 +179,13 @@ Yes, the plugin fully supports RTL scripts like Hebrew and Arabic.
 4. Auto-attached PDF in customer email notifications.
 
 == Changelog ==
+= 7.2.1 =
+- Updated: mPDF library to 8.3.2 (PHP 8.4 and 8.5 support, upstream bug fixes).
+- Security: Hardened PDF generation against PHP object injection (arbitrary file deletion): the mPDF object marker is stripped from rendered HTML, mPDF unserialize() calls forbid objects, and the HTML parser re-encodes decoded text.
+- Security: Fixed a stored cross-site scripting issue in the template builder. PDF templates can now only be created and edited by users who can edit other users' posts (Editor, Administrator) instead of Contributors, template data is sanitized on save, and the builder escapes template values before rendering them.
+- Security: Template reset and HTML export requests now check that the user can edit that template.
+- Security: The [yeepdf_images] shortcode escapes image URLs, accepts only numeric sizes, and no longer downloads PDFs from other hosts.
+
 = 7.2.0 =
 - Added: Fixed name conflicts "qrstr" class
 
