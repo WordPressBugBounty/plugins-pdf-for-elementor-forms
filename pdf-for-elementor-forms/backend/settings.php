@@ -83,8 +83,9 @@ class Yeepdf_Settings_Main
 	{
 		$settings_folder = get_option("pdf_creator_save_folder", "pdfs/downloads");
 		$uploads_folder = apply_filters("yeepdf_folder_download", $settings_folder);
-		$uploads_folder = ltrim($uploads_folder, "/\\");
-		if (strpos($uploads_folder, '..') !== false) {
+		$uploads_folder = trim((string) $uploads_folder, "/\\ \t\n\r");
+		// Never the uploads folder itself: PDFs are cleaned up in this folder.
+		if ($uploads_folder === '' || $uploads_folder === '.' || strpos($uploads_folder, '..') !== false) {
 			$uploads_folder = 'pdfs/downloads';
 		}
 		return $uploads_folder;
@@ -129,9 +130,9 @@ class Yeepdf_Settings_Main
 			$uploads_folder = self::maybe_get_random_dir();
 			$dirPath = trailingslashit($upload_dir['basedir'] . '/' . $uploads_folder);
 		}
-		$dirPath = wp_normalize_path($dirPath);
-		// CHECK
-		if (strpos($dirPath, $basedir) !== 0) {
+		$dirPath = untrailingslashit(wp_normalize_path($dirPath));
+		// CHECK: only a folder inside uploads, never uploads itself.
+		if (strpos($dirPath, trailingslashit($basedir)) !== 0) {
 			return;
 		}
 		if (! is_dir($dirPath)) {
@@ -145,11 +146,14 @@ class Yeepdf_Settings_Main
 			$path = $dirPath . '/' . $item;
 			if (is_dir($path)) {
 				self::destroy_all_files($path);
-			} else {
+			} elseif (strtolower(pathinfo($path, PATHINFO_EXTENSION)) === 'pdf') {
 				wp_delete_file($path);
 			}
 		}
-		$wp_filesystem->rmdir($dirPath, true);
+		// Not recursive: a folder that still holds other files stays.
+		if (count((array) scandir($dirPath)) === 2) {
+			$wp_filesystem->rmdir($dirPath);
+		}
 	}
 	public function plugins_loaded()
 	{
@@ -559,8 +563,7 @@ class Yeepdf_Settings_Main
 						<th scope="row"><?php esc_html_e("PDF storage folder", 'pdf-for-woocommerce') ?>
 						</th>
 						<td>
-							<?php $folder = get_option("pdf_creator_save_folder", "pdfs/downloads");
-							$folder = rtrim($folder, "/\\");
+							<?php $folder = self::maybe_get_random_dir();
 							?>
 							<input class="regular-text" type="text" name="pdf_creator_save_folder" value="<?php echo esc_attr($folder) ?>">
 							<p>/wp-content/uploads/<strong><?php echo esc_attr($folder) ?></strong>/name.pdf</p>

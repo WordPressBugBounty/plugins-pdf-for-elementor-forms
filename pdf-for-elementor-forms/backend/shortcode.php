@@ -28,7 +28,7 @@ class Yeepdf_Builder_PDF_Shortcode
 	public static function list_shortcodes($filter = true)
 	{
 		$shortcodes = array(
-			"Genaral" => array(
+			"General" => array(
 				"yeepdf_site_name" => "Site Name",
 				"yeepdf_site_url" => "Site URL",
 				"yeepdf_admin_email" => "Admin Email",
@@ -86,7 +86,16 @@ class Yeepdf_Builder_PDF_Shortcode
 	}
 	function pdf_download($atts, $content = "")
 	{
-		return get_option("pdf_download_last");
+		$urls = Yeepdf_Create_PDF::get_visitor_pdfs();
+		if (count($urls) < 1) {
+			return "";
+		}
+		$atts = shortcode_atts(array('number' => 0), $atts);
+		$number = absint($atts['number']);
+		if ($number > 0) {
+			return isset($urls[$number - 1]) ? $urls[$number - 1] : "";
+		}
+		return end($urls);
 	}
 	function shortcode_main($atts, $content = "", $tag = "")
 	{
@@ -140,7 +149,7 @@ class Yeepdf_Builder_PDF_Shortcode
 				return '<a href="' . wp_login_url() . '"> ' . esc_html__('Log in', 'pdf-for-woocommerce') . ' </a>'; //phpcs:ignore WordPress.WP.I18n.TextDomainMismatch
 				break;
 			case "yeepdf_user_logout_url":
-				return '<a href="' . wp_logout_url(home_url()) . '"> ' . esc_html__('Log in', 'pdf-for-woocommerce') . ' </a>'; //phpcs:ignore WordPress.WP.I18n.TextDomainMismatch
+				return '<a href="' . wp_logout_url(home_url()) . '"> ' . esc_html__('Log out', 'pdf-for-woocommerce') . ' </a>'; //phpcs:ignore WordPress.WP.I18n.TextDomainMismatch
 				break;
 			case "yeepdf_dotab":
 				$atts = shortcode_atts(array(
@@ -187,45 +196,47 @@ class Yeepdf_Builder_PDF_Shortcode
 				break;
 		}
 	}
-	function shortcode_qrcode($atts, $content = "Change Text")
+	/** The plain text to encode: submitted values reach the document as HTML ("Tom &amp; Jerry", <br />). */
+	private static function code_text($content)
 	{
-		if ($content == "") {
-			$content = "Change Text";
-		}
-		$content = do_shortcode($content);
-		$content = wp_strip_all_tags($content);
-		$img_qr = Yeekitqrcode::png($content, '*');
-		return '<div class="text-content"><img class="qrcode" src="data:image/png;base64,' . $img_qr . '"></div>';
+		$content = preg_replace('/<br\s*\/?>\s*/i', "\n", do_shortcode((string) $content));
+		return trim(html_entity_decode(wp_strip_all_tags($content), ENT_QUOTES, 'UTF-8'));
 	}
-	function shortcode_qrcode_new($atts, $content = "Change Text")
+	/** A 1x1 transparent PNG: an empty field leaves an empty space instead of stopping the form. */
+	private static function empty_image()
 	{
-		if ($content == "") {
-			$content = "Change Text";
-		}
-		$content = do_shortcode($content);
-		$img_qr = Yeekitqrcode::png($content, '*');
-		return 'data---image/png;base64,' . $img_qr;
+		return 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 	}
-	function shortcode_barcode($atts, $content = "Change Text")
+	private static function qrcode_image($content)
 	{
-		if ($content == "") {
-			$content = "Change Text";
+		$text = self::code_text($content);
+		return $text === "" ? self::empty_image() : Yeekitqrcode::png($text, '*');
+	}
+	private static function barcode_image($content)
+	{
+		// Code 128 holds plain ASCII only.
+		$text = trim(preg_replace('/[^\x20-\x7E]/', '', remove_accents(self::code_text($content))));
+		if ($text === "") {
+			return self::empty_image();
 		}
-		$content = do_shortcode($content);
-		$content = wp_strip_all_tags($content);
 		$generator = new Picqer\Barcode\BarcodeGeneratorPNG();
-		$img = base64_encode($generator->getBarcode($content, $generator::TYPE_CODE_128));
-		return '<img class="barcode" src="data:image/png;base64,' . $img . '">';
+		return base64_encode($generator->getBarcode($text, $generator::TYPE_CODE_128));
 	}
-	function shortcode_barcode_new($atts, $content = "Change Text")
+	function shortcode_qrcode($atts, $content = "")
 	{
-		if ($content == "") {
-			$content = "Change Text";
-		}
-		$content = do_shortcode($content);
-		$generator = new Picqer\Barcode\BarcodeGeneratorPNG();
-		$img = base64_encode($generator->getBarcode($content, $generator::TYPE_CODE_128));
-		return 'data---image/png;base64,' . $img;
+		return '<div class="text-content"><img class="qrcode" src="data:image/png;base64,' . self::qrcode_image($content) . '"></div>';
+	}
+	function shortcode_qrcode_new($atts, $content = "")
+	{
+		return 'data---image/png;base64,' . self::qrcode_image($content);
+	}
+	function shortcode_barcode($atts, $content = "")
+	{
+		return '<img class="barcode" src="data:image/png;base64,' . self::barcode_image($content) . '">';
+	}
+	function shortcode_barcode_new($atts, $content = "")
+	{
+		return 'data---image/png;base64,' . self::barcode_image($content);
 	}
 	function get_ip()
 	{

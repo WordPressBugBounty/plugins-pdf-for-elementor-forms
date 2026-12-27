@@ -2,24 +2,23 @@
 if (!defined('ABSPATH'))
 	exit; // Exit if accessed directly
 use Elementor\Plugin;
-use ElementorPro\Core\Utils\Collection;
-use ElementorPro\Modules\Forms\Fields\Upload;
 
 class Yeepdf_Creator_form_widget_Backend
 {
-	private $attachments_array = array();
-	private $submission_pdf = array();
+	/** PDFs created by this request: array( path, url, attach, emails ). */
+	private static $pdfs = array();
+	private $submission_id = 0;
 	private $pdf_id = "";
-	private $attachments_list_array = array();
 	function __construct()
 	{
 		add_filter("yeepdf_shortcodes", array($this, "add_shortcode"));
 		add_action("yeepdf_head_settings", array($this, "add_head_settings"));
 		add_action('save_post_yeepdf', array($this, 'save_metabox'), 10, 2);
 		add_action('elementor_pro/forms/process', array($this, 'send_data'), 11, 2);
+		add_action('elementor_pro/forms/actions/after_run', array($this, 'remember_submission'), 10, 2);
 		add_action('elementor_pro/forms/new_record', array($this, 'submit_update_data'));
+		add_action('yeepdf_el_delete_pdf', array(__CLASS__, 'delete_pdf_file'));
 		add_action('admin_enqueue_scripts', array($this, 'add_libs'));
-		//add_action( 'admin_init', array($this,"yeepdf_el_get_entries") );
 		add_action('wp_ajax_yeepdf_el_get_entries', array($this, "yeepdf_el_get_entries"));
 		add_filter('yeepdf_builder_shortcode', array($this, 'builder_shortcode'));
 		add_filter('yeepdf_output_html', array($this, 'yeepdf_output_html'), 10, 2);
@@ -48,8 +47,7 @@ class Yeepdf_Creator_form_widget_Backend
 	{
 		$lists_form = $this->get_list_forms();
 		foreach ($lists_form as $form) {
-			$post_id = $form->ID;
-			$document = Plugin::$instance->documents->get($post_id);
+			$document = Plugin::$instance->documents->get($form->ID);
 			if (!$document) {
 				continue;
 			}
@@ -57,62 +55,10 @@ class Yeepdf_Creator_form_widget_Backend
 			if (empty($data)) {
 				continue;
 			}
-			$data_form = $data;
-			foreach ($data_form as $section) {
-				foreach ($section["elements"] as $column) {
-					if (isset($column["elements"]) && count($column["elements"]) > 0) {
-						$datas_elements = $column["elements"];
-						foreach ($datas_elements as $widget) {
-							if (isset($widget["elements"]) && count($widget["elements"]) > 0) {
-								$datas_elements_inner = $widget["elements"];
-								foreach ($datas_elements_inner as $widget_inner) {
-									if (isset($widget_inner["elements"]) && count($widget_inner["elements"]) > 0) {
-										$datas_elements_inner_1 = $widget_inner["elements"];
-										foreach ($datas_elements_inner_1 as $widget_inner1) {
-											if (isset($widget_inner1["elements"]) && count($widget_inner1["elements"]) > 0) {
-												$datas_elements_inner_2 = $widget_inner1["elements"];
-												if (isset($datas_elements_inner_2["widgetType"]) && isset($datas_elements_inner_2["settings"]["form_name"])) {
-													$form_id = $datas_elements_inner_2["id"];
-													$form_id = $form_id . "-" . $post_id;
-													$form_title = $datas_elements_inner_2["settings"]["form_name"];
-													$forms[$form_id] = esc_html($form_title . ' - ' . $widget["id"] . ' (' . $form->post_title . ')');
-												}
-											} else {
-												if (isset($widget_inner1["widgetType"]) && isset($widget_inner1["settings"]["form_name"])) {
-													$form_id = $widget_inner1["id"];
-													$form_id = $form_id . "-" . $post_id;
-													$form_title = $widget_inner1["settings"]["form_name"];
-													$forms[$form_id] = esc_html($form_title . ' - ' . $widget["id"] . ' (' . $form->post_title . ')');
-												}
-											}
-										}
-									} else {
-										if (isset($widget_inner["widgetType"]) && isset($widget_inner["settings"]["form_name"])) {
-											$form_id = $widget_inner["id"];
-											$form_id = $form_id . "-" . $post_id;
-											$form_title = $widget_inner["settings"]["form_name"];
-											$forms[$form_id] = esc_html($form_title . ' - ' . $widget["id"] . ' (' . $form->post_title . ')');
-										}
-									}
-								}
-							} else {
-								if (isset($widget["widgetType"]) && isset($widget["settings"]["form_name"])) {
-									$form_id = $widget["id"];
-									$form_id = $form_id . "-" . $post_id;
-									$form_title = $widget["settings"]["form_name"];
-									$forms[$form_id] = esc_html($form_title . ' - ' . $widget["id"] . ' (' . $form->post_title . ')');
-								}
-							}
-						}
-					} else {
-						if (isset($column["widgetType"]) && isset($column["settings"]["form_name"])) {
-							$form_id = $column["id"];
-							$form_id = $form_id . "-" . $post_id;
-							$form_title = $column["settings"]["form_name"];
-							$forms[$form_id] = esc_html($form_title . ' - ' . $column["id"] . ' (' . $form->post_title . ')');
-						}
-					}
-				}
+			$found_forms = array();
+			$this->find_elementor_forms($data, $form->ID, $found_forms);
+			foreach ($found_forms as $found_form) {
+				$forms[$found_form["id"]] = esc_html($found_form["title"] . ' (' . $form->post_title . ')');
 			}
 		}
 		return $forms;
@@ -159,6 +105,10 @@ class Yeepdf_Creator_form_widget_Backend
 	{
 		global $wpdb;
 		$template_id = $data_attrs["id_template"];
+		// The entry holds what a visitor submitted: only show it to someone who may edit this template.
+		if (!current_user_can('edit_post', $template_id)) {
+			return $html;
+		}
 		$id_entry = get_post_meta($template_id, '_pdfcreator_formwidget_entry', true);
 		if ($id_entry != "" && $id_entry != 0) {
 			$shortcodes = array();
@@ -171,23 +121,31 @@ class Yeepdf_Creator_form_widget_Backend
 				ARRAY_A
 			);
 			foreach ($results as $rs) {
-				$shortcodes["[field id='" . $rs['key'] . "']"] = $rs["value"];
+				$shortcodes["[field id='" . $rs['key'] . "']"] = nl2br(esc_html(html_entity_decode((string) $rs["value"], ENT_QUOTES, 'UTF-8')));
 			}
 			$html = str_replace(array_keys($shortcodes), array_values($shortcodes), $html);
 		}
 		return $html;
 	}
+	/** Entries hold visitors' data: editors and up only, as authors may also create templates. */
+	private function can_read_entries()
+	{
+		return current_user_can('edit_others_posts');
+	}
 	function yeepdf_el_get_entries()
 	{
 		global $wpdb;
+		check_ajax_referer('yeepdf_el_get_entries', '_nonce');
+		if (!$this->can_read_entries()) {
+			die();
+		}
 		$table_e_submissions = $wpdb->prefix . "e_submissions";
-		$form_ids = sanitize_text_field(wp_unslash($_POST["form_ids"])); //phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotValidated
+		$form_ids = isset($_POST["form_ids"]) ? sanitize_text_field(wp_unslash($_POST["form_ids"])) : "";
 		$form_ids_a = explode("-", $form_ids);
 		if (count($form_ids_a) < 2) {
 			die();
 		}
 		$id_form = $form_ids_a["0"];
-		//$id_form = "a005665";
 		$results = $wpdb->get_results( //phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
 			$wpdb->prepare(
 				"SELECT id,created_at FROM $table_e_submissions WHERE element_id = %s AND type = %s ORDER BY id DESC LIMIT 20", //phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
@@ -216,8 +174,8 @@ class Yeepdf_Creator_form_widget_Backend
 		}
 		$add_libs = apply_filters("yeepdf_add_libs", $add_libs);
 		if ($add_libs) {
-			wp_enqueue_script('yeepdf_pdf_el_script', YEEPDF_ELEMENTOR_PDF_PLUGIN_URL . "elementor/pdf-el-backend.js", array("jquery"), time());
-			wp_localize_script("yeepdf_pdf_el_script", 'admin_url', array('ajax_url' => admin_url('admin-ajax.php')));
+			wp_enqueue_script('yeepdf_pdf_el_script', YEEPDF_ELEMENTOR_PDF_PLUGIN_URL . "elementor/pdf-el-backend.js", array("jquery"), "7.2.2");
+			wp_localize_script("yeepdf_pdf_el_script", 'yeepdf_el', array('nonce' => wp_create_nonce('yeepdf_el_get_entries')));
 		}
 	}
 	function elementor_conditional_logic_check_single($value_id, $operator, $value)
@@ -375,66 +333,97 @@ class Yeepdf_Creator_form_widget_Backend
 		foreach ($raw_fields as $id => $field) {
 			$form_data["[field id='" . $id . "']"] = apply_filters("yeepdf_el_format_input", $field['value'], $field);
 		}
-		$upload_dir = wp_upload_dir();
+		self::$pdfs = array();
+		$actions = (array) $record->get_form_settings('submit_actions');
 		for ($i = 1; $i < 11; $i++) {
-			if ($i != 1) {
-				$this->pdf_id = "_" . $i;
-			}
-			$send_status = $this->check_conditional_logic($record);
+			$this->pdf_id = $i == 1 ? "" : "_" . $i;
 			$template = $record->get_form_settings($this->get_control_id("template_pdf"));
-			if ($send_status == true && $template != "") {
-				$show_id = $record->get_form_settings($this->get_control_id('pdf_name_show_id'));
-				$attach_email_pdf_list = $record->get_form_settings($this->get_control_id('attach_email_pdf_list'));
-				$attach_email_pdf_list = $record->replace_setting_shortcodes($attach_email_pdf_list);
-				$attach_email_pdf_list = $this->replace_setting_shortcodes($attach_email_pdf_list, $form_data);
-				$name = $record->get_form_settings($this->get_control_id('name_pdf'));
-				$password = $record->get_form_settings($this->get_control_id('password_pdf'));
-				$save_dropbox = $record->get_form_settings($this->get_control_id('save_dropbox'));
-				$check_attach = $record->get_form_settings($this->get_control_id('attach_email_pdf'));
-				if ($template != "" && $template > 0) {
-					$folder_uploads = $this->add_pdf($name, $show_id, $password, $template, $form_data, $record, $save_dropbox);
-					if ($attach_email_pdf_list != "") {
-						$attach_email_pdf_list = array_map('trim', explode(',', $attach_email_pdf_list));
-						foreach ($attach_email_pdf_list as $email) {
-							$this->attachments_list_array[] = $email;
-						}
-					}
-					//Get submit Submission id
-					$this->submission_pdf = array($folder_uploads["url"]);
-					if ($check_attach == "yes") {
-						$this->attachments_array[] = $folder_uploads["path"];
-					}
+			if (!is_numeric($template) || $template < 1) {
+				continue;
+			}
+			// Up to 7.2.1 "PDF 9" was saved with the name of "PDF 3".
+			$is_on = in_array('pdf_creator' . ($i == 1 ? "" : $i), $actions, true) || ($i == 9 && in_array('pdf_creator3', $actions, true));
+			if (!$is_on || !$this->check_conditional_logic($record)) {
+				continue;
+			}
+			$emails = $record->replace_setting_shortcodes((string) $record->get_form_settings($this->get_control_id('attach_email_pdf_list')));
+			$emails = $this->replace_setting_shortcodes($emails, $form_data);
+			$pdf = $this->add_pdf(
+				(string) $record->get_form_settings($this->get_control_id('name_pdf')),
+				(string) $record->get_form_settings($this->get_control_id('password_pdf')),
+				$template,
+				$form_data,
+				$record,
+				$record->get_form_settings($this->get_control_id('save_dropbox'))
+			);
+			if (empty($pdf["path"])) {
+				continue;
+			}
+			$pdf["attach"] = $record->get_form_settings($this->get_control_id('attach_email_pdf')) == "yes";
+			$pdf["emails"] = self::parse_emails($emails);
+			self::$pdfs[] = $pdf;
+		}
+		if (count(self::$pdfs) < 1) {
+			return;
+		}
+		add_filter('wp_mail', [$this, 'wp_mail']);
+		add_action('elementor_pro/forms/new_record', [$this, 'remove_wp_mail_filter'], 5);
+		if (get_option("pdf_creator_save_pdf") == "yes") {
+			if (in_array('yeepdf_redirect_pdf', $actions, true)) {
+				// The visitor is about to open the file: keep it for an hour.
+				foreach (self::$pdfs as $pdf) {
+					wp_schedule_single_event(time() + HOUR_IN_SECONDS, 'yeepdf_el_delete_pdf', array($pdf["path"]));
+				}
+			} else {
+				add_action('shutdown', array(__CLASS__, 'delete_request_pdfs'), 1);
+			}
+		}
+	}
+	/** The link of the last PDF this request created, or "". */
+	public static function get_request_url()
+	{
+		$last = end(self::$pdfs);
+		return $last ? $last["url"] : "";
+	}
+	public static function delete_request_pdfs()
+	{
+		foreach (self::$pdfs as $pdf) {
+			self::delete_pdf_file($pdf["path"]);
+		}
+	}
+	/** Deletes one PDF and the random folder it was alone in; never anything else. */
+	public static function delete_pdf_file($path)
+	{
+		$path = wp_normalize_path((string) $path);
+		$upload_dir = wp_upload_dir(null, false);
+		$basedir = trailingslashit(wp_normalize_path($upload_dir['basedir']));
+		if (strpos($path, $basedir) !== 0 || strpos($path, '..') !== false || strtolower(substr($path, -4)) !== '.pdf' || !is_file($path)) {
+			return;
+		}
+		wp_delete_file($path);
+		$folder = dirname($path);
+		if (preg_match('/^[0-9a-z_]{15}$/', basename($folder)) && count((array) scandir($folder)) === 2) {
+			rmdir($folder); //phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_rmdir
+		}
+	}
+	/** "Jane <jane@example.com>, bob@example.com" or an array of such strings: a list of lower-case addresses. */
+	private static function parse_emails($emails)
+	{
+		$list = array();
+		foreach ((array) $emails as $item) {
+			foreach (explode(',', (string) $item) as $email) {
+				if (preg_match('/<([^>]+)>/', $email, $match)) {
+					$email = $match[1];
+				}
+				$email = strtolower(trim($email));
+				if ($email !== "") {
+					$list[] = $email;
 				}
 			}
 		}
-		// if local var has attachments setup filter hook
-		if (0 < count($this->attachments_array)) {
-			if (defined('ElementorPro\Modules\Forms\Fields\Upload::MODE_ATTACH')) {
-				$settings = $record->get('form_settings');
-				$attachments_mode_attach = $this->get_file_by_attachment_type($settings['form_fields'], $record, Upload::MODE_ATTACH);
-				$attachments_mode_both = $this->get_file_by_attachment_type($settings['form_fields'], $record, Upload::MODE_BOTH);
-				$attachments_mode = array_merge($attachments_mode_attach, $attachments_mode_both);
-				$this->attachments_array = array_merge($attachments_mode, $this->attachments_array);
-			}
-			add_filter('wp_mail', [$this, 'wp_mail']);
-			add_action('elementor_pro/forms/new_record', [$this, 'remove_wp_mail_filter'], 5);
-		}
+		return $list;
 	}
-	function get_file_by_attachment_type($form_fields, $record, $type)
-	{
-		return Collection::make($form_fields)
-			->filter(function ($field) use ($type) {
-				return $type === $field['attachment_type'];
-			})
-			->map(function ($field) use ($record) {
-				$id = $field['custom_id'];
-				return $record->get('files')[$id]['path'] ?? null;
-			})
-			->filter()
-			->flatten()
-			->values();
-	}
-	function add_pdf($name, $show_id, $password, $template, $form_data, $record, $save_dropbox = "no")
+	function add_pdf($name, $password, $template, $form_data, $record, $save_dropbox = "no")
 	{
 		if ($name == "") {
 			$name = "elementor-form";
@@ -446,7 +435,7 @@ class Yeepdf_Creator_form_widget_Backend
 			$password = $record->replace_setting_shortcodes($password);
 			$password = $this->replace_setting_shortcodes($password, $form_data);
 		}
-		$name = sanitize_file_name($name);
+		$name = sanitize_file_name(html_entity_decode($name, ENT_QUOTES, 'UTF-8'));
 		$data_send_settings = array(
 			"id_template" => $template,
 			"type" => "html",
@@ -455,15 +444,18 @@ class Yeepdf_Creator_form_widget_Backend
 			"return_html" => true,
 		);
 		$content = Yeepdf_Create_PDF::pdf_creator_preview($data_send_settings);
+		// A code sits in an image attribute: line breaks and quotes in a value would cut it off.
+		$content = preg_replace_callback('/\[yeepdf_(qrcode|barcode)_new\](.*?)\[\/yeepdf_\1_new\]/s', function ($matches) use ($form_data) {
+			$attribute_data = array();
+			foreach ($form_data as $key => $value) {
+				$attribute_data[$key] = str_replace(array("\r\n", "\r", "\n", '"', "'"), array('&#10;', '&#10;', '&#10;', '&quot;', '&#039;'), (string) $value);
+			}
+			return '[yeepdf_' . $matches[1] . '_new]' . $this->replace_setting_shortcodes($matches[2], $attribute_data, true) . '[/yeepdf_' . $matches[1] . '_new]';
+		}, $content);
+		$content = $this->replace_setting_shortcodes($content, $form_data, true);
 		$content = $record->replace_setting_shortcodes($content);
-		$content = $this->replace_setting_shortcodes($content, $form_data);
 		$message = $this->replace_content_shortcodes($content, $record, '<br>');
 		$message = apply_filters('elementor_pro/forms/wp_mail_message', $message); //phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
-		if ($save_dropbox == "yes") {
-			$save_dropbox = true;
-		} else {
-			$save_dropbox = false;
-		}
 		if ($name == "") {
 			$name = rand(100, 999) . "-form-name";
 		}
@@ -474,25 +466,41 @@ class Yeepdf_Creator_form_widget_Backend
 			"datas" => $form_data,
 			"html" => $message,
 			"password" => $password,
-			"save_dropbox" => $save_dropbox,
+			"save_dropbox" => $save_dropbox == "yes",
 		);
 		$data_send_settings_download = apply_filters("pdf_before_render_datas", $data_send_settings_download); //phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
 		$folder_uploads = Yeepdf_Create_PDF::pdf_creator_preview($data_send_settings_download);
 		return array("name" => $name, "path" => $folder_uploads["path"], "url" => $folder_uploads["url"]);
 	}
+	/** The id of the entry "Collect Submissions" has just saved. */
+	function remember_submission($action, $exception = null)
+	{
+		if ($exception || !is_object($action) || $action->get_name() !== 'save-to-database') {
+			return;
+		}
+		try {
+			$property = new ReflectionProperty($action, 'submission_id');
+			$property->setAccessible(true);
+			$this->submission_id = (int) $property->getValue($action);
+		} catch (\ReflectionException $e) {
+			$this->submission_id = 0;
+		}
+	}
 	function submit_update_data($record)
 	{
-		$submission_pdf = $this->submission_pdf;
-		update_option("pdf_download_last", implode(",", $submission_pdf));
-		if (count($submission_pdf) > 0) {
-			$form_post_id = $record->get_form_settings('id');
-			$submission_id = $this->get_last_submission_id($form_post_id);
-			if ($submission_id > 0) {
-				foreach ($submission_pdf as $path_main) {
-					if ($path_main != "") {
-						$this->add_meta_submission($submission_id, $path_main);
-					}
-				}
+		if (!method_exists('Yeepdf_Create_PDF', 'remember_pdf')) {
+			// Another PDF plugin loaded an older copy of the shared code: its [pdf_download] reads this option.
+			update_option("pdf_download_last", self::get_request_url());
+		}
+		// Without "Collect Submissions" there is no entry; with "Do not save PDFs" the link would be dead.
+		$actions = (array) $record->get_form_settings('submit_actions');
+		if (count(self::$pdfs) < 1 || !in_array('save-to-database', $actions, true) || get_option("pdf_creator_save_pdf") == "yes") {
+			return;
+		}
+		$submission_id = $this->submission_id ? $this->submission_id : $this->get_last_submission_id($record->get_form_settings('id'));
+		if ($submission_id > 0) {
+			foreach (self::$pdfs as $i => $pdf) {
+				$this->add_meta_submission($submission_id, $pdf["url"], $i == 0 ? 'PDF' : 'PDF ' . ($i + 1));
 			}
 		}
 	}
@@ -511,7 +519,7 @@ class Yeepdf_Creator_form_widget_Backend
 			return null;
 		}
 	}
-	function add_meta_submission($submission_id, $link)
+	function add_meta_submission($submission_id, $link, $key = 'PDF')
 	{
 		global $wpdb;
 		$table_e_submissions_meta = $wpdb->prefix . "e_submissions_values";
@@ -519,7 +527,7 @@ class Yeepdf_Creator_form_widget_Backend
 			$table_e_submissions_meta,
 			array(
 				'submission_id' => $submission_id,
-				'key' => 'PDF',
+				'key' => $key,
 				'value' => $link,
 			),
 			array(
@@ -530,33 +538,34 @@ class Yeepdf_Creator_form_widget_Backend
 		);
 		return $wpdb->insert_id;
 	}
-	function yeepdf_remove_all_file()
-	{
-		$check_settings = get_option("pdf_creator_save_pdf");
-		if ($check_settings == "yes") {
-			Yeepdf_Settings_Main::destroy_all_files();
-		}
-	}
 	public function remove_wp_mail_filter()
 	{
-		$this->attachments_array = [];
-		$this->yeepdf_remove_all_file();
 		remove_filter('wp_mail', [$this, 'wp_mail']);
 	}
 	public function wp_mail($args)
 	{
-		$old_attachments = $args['attachments'];
-		$mail_list = $this->attachments_list_array;
-		$mail_list = apply_filters("yeepdf_attached_list", $mail_list);
-		if (is_array($mail_list) && count($mail_list) > 0) {
-			if (in_array($args["to"], $mail_list)) {
-				$args['attachments'] = array_merge($this->attachments_array, $old_attachments);
+		$to = self::parse_emails(isset($args["to"]) ? $args["to"] : "");
+		$paths = array();
+		foreach (self::$pdfs as $pdf) {
+			if (!$pdf["attach"]) {
+				continue;
 			}
-		} else {
-			$args['attachments'] = array_merge($this->attachments_array, $old_attachments);
+			$mail_list = self::parse_emails(apply_filters("yeepdf_attached_list", $pdf["emails"]));
+			if (count($mail_list) < 1 || array_intersect($to, $mail_list)) {
+				$paths[] = $pdf["path"];
+			}
 		}
-		if (is_array($args['attachments'])) {
-			$args['attachments'] = array_unique($args['attachments']);
+		if (count($paths) > 0) {
+			$attachments = isset($args['attachments']) ? $args['attachments'] : array();
+			if (!is_array($attachments)) {
+				$attachments = array_filter(explode("\n", str_replace("\r\n", "\n", (string) $attachments)));
+			}
+			foreach ($paths as $path) {
+				if (!in_array($path, $attachments, true)) {
+					$attachments[] = $path;
+				}
+			}
+			$args['attachments'] = $attachments;
 		}
 		return $args;
 	}
@@ -572,6 +581,7 @@ class Yeepdf_Creator_form_widget_Backend
 			foreach ($record->get('fields') as $field) {
 				$formatted = $this->field_formatted($field);
 				if (is_array($formatted)) {
+					$formatted["value"] = self::escape_shortcodes($formatted["value"]);
 					if (('textarea' === $field['type']) && ('<br>' === $line_break)) {
 						$formatted["value"] = str_replace(["\r\n", "\n", "\r"], '<br />', $formatted["value"]);
 					}
@@ -597,13 +607,21 @@ class Yeepdf_Creator_form_widget_Backend
 		}
 		return $email_content;
 	}
-	public function replace_setting_shortcodes($setting, $form_data)
+	/**
+	 * The document goes through do_shortcode() after the submitted values are in it (QR codes need that), so
+	 * a shortcode typed by a visitor must not run. WordPress turns &#91; back into a bracket, &#x5B; stays.
+	 */
+	private static function escape_shortcodes($value)
+	{
+		return str_replace(array('[', ']'), array('&#x5B;', '&#x5D;'), (string) $value);
+	}
+	public function replace_setting_shortcodes($setting, $form_data, $is_document = false)
 	{
 		// Shortcode can be `[field id="fds21fd"]` or `[field title="Email" id="fds21fd"]`, multiple shortcodes are allowed
-		return preg_replace_callback("/(\[field[^]]*id='(\w+)'[^]]*\])/", function ($matches) use ($form_data) {
+		return preg_replace_callback("/(\[field[^]]*id=[\"'](\w+)[\"'][^]]*\])/", function ($matches) use ($form_data, $is_document) {
 			$value = '';
 			if (isset($form_data["[field id='" . $matches[2] . "']"])) {
-				$src = $form_data["[field id='" . $matches[2] . "']"];
+				$src = (string) $form_data["[field id='" . $matches[2] . "']"];
 				$value = $src;
 				preg_match('/(src=["\'](.*?)["\'])/', $src, $match);
 				if (isset($match[0])) {
@@ -612,7 +630,7 @@ class Yeepdf_Creator_form_widget_Backend
 					$value = $src;
 				}
 			}
-			return nl2br($value);
+			return $is_document ? nl2br(self::escape_shortcodes($value)) : $value;
 		}, $setting);
 	}
 	private function field_formatted($field)
@@ -634,7 +652,7 @@ class Yeepdf_Creator_form_widget_Backend
 	private function find_elementor_forms($elements, $post_id, &$found_forms)
 	{
 		foreach ($elements as $element) {
-			if ('widget' === $element['elType'] && 'form' === $element['widgetType']) {
+			if (isset($element['elType'], $element['widgetType']) && 'widget' === $element['elType'] && 'form' === $element['widgetType']) {
 				$form_id = $element['id'] . '-' . $post_id;
 				$form_name = !empty($element['settings']['form_name']) ? $element['settings']['form_name'] : 'Unnamed Form';
 				$found_forms[] = [
@@ -680,7 +698,7 @@ class Yeepdf_Creator_form_widget_Backend
 			<select name="pdfcreator_formwidget_entry" id="pdfcreator_formwidget_entry">
 				<option value="0"><?php esc_html_e("Sample to show", "pdf-for-elementor-forms") ?></option>
 				<?php
-				if (!empty($current_form_id)) {
+				if (!empty($current_form_id) && $this->can_read_entries()) {
 					$form_parts = explode("-", $current_form_id);
 					if (count($form_parts) > 1) {
 						$element_id = $form_parts[0];
@@ -715,7 +733,7 @@ class Yeepdf_Creator_form_widget_Backend
 		}
 		if (isset($_POST['pdfcreator_formwidget'])) { //phpcs:ignore WordPress.Security.NonceVerification.Missing
 			$id = sanitize_text_field(wp_unslash($_POST['pdfcreator_formwidget'])); //phpcs:ignore WordPress.Security.NonceVerification.Missing
-			if (isset($_POST['pdfcreator_formwidget_entry'])) { //phpcs:ignore WordPress.Security.NonceVerification.Missing
+			if (isset($_POST['pdfcreator_formwidget_entry']) && $this->can_read_entries()) { //phpcs:ignore WordPress.Security.NonceVerification.Missing
 				$entry = sanitize_text_field(wp_unslash($_POST['pdfcreator_formwidget_entry'])); //phpcs:ignore WordPress.Security.NonceVerification.Missing
 				update_post_meta($post_id, '_pdfcreator_formwidget_entry', $entry);
 			}
@@ -783,11 +801,6 @@ class Yeepdf_Creator_form_widget_Backend
 			}
 		}
 		return null;
-	}
-	function notification_save($notification, $form)
-	{
-		$notification['pdf_template'] = rgpost('_gform_setting_pdf_template');
-		return $notification;
 	}
 }
 new Yeepdf_Creator_form_widget_Backend;

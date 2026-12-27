@@ -17,9 +17,11 @@ if (! function_exists('str_ends_with')) {
 }
 class Yeepdf_Create_PDF
 {
+	const DOWNLOAD_COOKIE = 'yeepdf_download';
+	/** Links of the PDFs created by this request. */
+	private static $request_urls = array();
 	function __construct()
 	{
-		add_filter('wp_mail_content_type', array($this, 'set_content_type'));
 		add_filter('upload_mimes', array($this, 'mime_types'));
 		add_action('init', array($this, 'load_custom_template_woo'));
 		add_filter('pdf_before_render_datas', array($this, 'shortcode_multi_images'));
@@ -49,6 +51,35 @@ class Yeepdf_Create_PDF
 			}
 		}
 		return $data_send_settings_download;
+	}
+	/** Keeps the link of a new PDF for [pdf_download], for this visitor only (signed session cookie). */
+	public static function remember_pdf($url)
+	{
+		self::$request_urls[] = $url;
+		if (!headers_sent()) {
+			$data = base64_encode(wp_json_encode(self::$request_urls)); //phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode
+			setcookie(self::DOWNLOAD_COOKIE, $data . '.' . wp_hash($data), 0, COOKIEPATH ? COOKIEPATH : '/', COOKIE_DOMAIN, is_ssl(), true);
+		}
+	}
+	/** Links of the PDFs made for the current visitor; a file that is no longer on the server is left out. */
+	public static function get_visitor_pdfs()
+	{
+		$urls = self::$request_urls;
+		if (count($urls) < 1 && isset($_COOKIE[self::DOWNLOAD_COOKIE])) {
+			$parts = explode('.', sanitize_text_field(wp_unslash($_COOKIE[self::DOWNLOAD_COOKIE])));
+			if (count($parts) === 2 && hash_equals(wp_hash($parts[0]), $parts[1])) {
+				$urls = json_decode((string) base64_decode($parts[0]), true); //phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode
+			}
+		}
+		$upload_dir = wp_upload_dir(null, false);
+		$list = array();
+		foreach (is_array($urls) ? $urls : array() as $url) {
+			if (strpos($url, $upload_dir['baseurl']) === 0 && !file_exists($upload_dir['basedir'] . substr($url, strlen($upload_dir['baseurl'])))) {
+				continue;
+			}
+			$list[] = $url;
+		}
+		return $list;
 	}
 	public static function cover_array_to_css($array)
 	{
@@ -110,10 +141,6 @@ class Yeepdf_Create_PDF
 		} else {
 			return $template;
 		}
-	}
-	function set_content_type()
-	{
-		return "text/html";
 	}
 	function mime_types($mimes)
 	{
@@ -400,6 +427,8 @@ class Yeepdf_Create_PDF
 		}
 		// Security: never let document HTML carry mPDF's internal object marker.
 		$html = self::strip_mpdf_object_marker($html);
+		// QR code / barcode shortcodes return a "data---image" placeholder: resolve it for every output type.
+		$html = str_replace("data---image", "data:image", $html);
 		switch ($data_attrs["type"]) {
 			case "download":
 				$mpdf->WriteHTML($html);
@@ -414,7 +443,7 @@ class Yeepdf_Create_PDF
 				}
 				$mpdf->WriteHTML($html);
 				$output = $mpdf->Output($path_name, "F");
-				update_option("pdf_download_last", $url_name);
+				self::remember_pdf($url_name);
 				$dropbox_token = get_option("pdf_creator_dropbox_token", "");
 				if ($dropbox_token != "" && $data_attrs["save_dropbox"]) {
 					Yeepdf_Dropbox_API::uppload_files($path_name, $data_attrs["name"] . ".pdf");
@@ -432,7 +461,7 @@ class Yeepdf_Create_PDF
 				//preview
 				$html = str_replace("data---image", "data:image", $html);
 
-				$html = apply_filters("yeepdf_output_html", $html, $data_attrs);
+				$html = self::strip_mpdf_object_marker(apply_filters("yeepdf_output_html", $html, $data_attrs));
 				$mpdf->WriteHTML($html);
 				$mpdf->Output($data_attrs["name"] . ".pdf", "I");
 				break;
@@ -963,11 +992,13 @@ class Yeepdf_Create_PDF
 			$conditional = json_decode($conditional, true);
 			if (isset($conditional["conditional"]) && count($conditional["conditional"]) > 0) {
 				$check = array();
+				$count = 0;
 				foreach ($conditional["conditional"] as $condition) {
 					$name = $condition["name"];
 					if ($name == "") {
 						continue;
 					}
+					$count++;
 					if (strpos($name, "{") === false) {
 						$name = '[' . $name . ']';
 					}
@@ -1030,8 +1061,12 @@ class Yeepdf_Create_PDF
 							break;
 					}
 				}
+				if ($count < 1) {
+					// Only empty rows: no condition was set.
+					return true;
+				}
 				if ($conditional["logic"] == "all") {
-					if (count($check) == count($conditional["conditional"])) {
+					if (count($check) == $count) {
 						if ($conditional["type"] == "show") {
 							return true;
 						} else {

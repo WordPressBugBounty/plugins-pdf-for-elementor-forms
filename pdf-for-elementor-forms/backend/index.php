@@ -307,7 +307,7 @@ class Yeepdf_Settings_Builder_PDF_Backend
                                 <div class="builder__widget--inner">
                                     <div class="builder__widget_tab builder__widget_genaral">
                                         <div class="builder__widget_tab_title"><span
-                                                class="builder__widget_tab_title_t"><?php esc_attr_e("Genaral", "pdf-for-woocommerce") //phpcs:ignore WordPress.WP.I18n.TextDomainMismatch
+                                                class="builder__widget_tab_title_t"><?php esc_attr_e("General", "pdf-for-woocommerce") //phpcs:ignore WordPress.WP.I18n.TextDomainMismatch
                                                                                     ?></span><span
                                                 class="builder__widget_tab_title_icon dashicons dashicons-arrow-down-alt2"></span><span
                                                 class="builder__widget_tab_title_icon dashicons dashicons-arrow-up-alt2"></span>
@@ -401,7 +401,7 @@ class Yeepdf_Settings_Builder_PDF_Backend
         }
         $add_libs = apply_filters("yeepdf_add_libs", $add_libs);
         if ($add_libs) {
-            $ver = "7.2.1";
+            $ver = "7.2.2";
             //$ver = time();
             wp_enqueue_script('jquery');
             wp_enqueue_style('yeepdf-font', YEEPDF_CREATOR_BUILDER_URL . "backend/css/pdfcreator.css", array(), $ver);

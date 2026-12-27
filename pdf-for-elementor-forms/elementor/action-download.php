@@ -61,12 +61,11 @@ class Yeepdf_Redirect_Download_PDF_Action_After_Submit extends \ElementorPro\Mod
 	}
 	public function run($record, $ajax_handler)
 	{
-		$redirect_to = do_shortcode("[pdf_download]");
+		// Only the PDF made for this visitor; when a condition created none, the form shows its own message.
+		$redirect_to = Yeepdf_Creator_form_widget_Backend::get_request_url();
 		if ($redirect_to != "") {
-			$redirect_tos = explode(",", $redirect_to);
-			$redirect_to = $redirect_tos[0];
+			$ajax_handler->add_response_data('redirect_url', $redirect_to);
 		}
-		$ajax_handler->add_response_data('redirect_url', $redirect_to);
 	}
 	public function on_export($element) {}
 }

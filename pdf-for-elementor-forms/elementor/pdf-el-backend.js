@@ -9,7 +9,8 @@ $( document ).ready( function () {
              'type': "POST",
              data: {
                  action: 'yeepdf_el_get_entries',
-                 form_ids: form_ids
+                 form_ids: form_ids,
+                 _nonce: yeepdf_el.nonce
              },
              success: function(msg){
                     var ot = '<option value="0">Sample to show</option>';

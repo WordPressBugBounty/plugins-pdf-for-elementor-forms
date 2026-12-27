@@ -2153,3 +2153,9 @@ table.rc-table-resizing thead>th>a {
 .yeepdf-builder-container .mce-tinymce.mce-container.mce-fullscreen {
   width: 95% !important;
 }
+
+.mce-floatpanel.mce-menu .mce-menu-item:hover > .mce-text,
+.mce-floatpanel.mce-menu .mce-menu-item:focus > .mce-text,
+.mce-floatpanel.mce-menu .mce-menu-item.mce-selected > .mce-text {
+  color: #fff;
+}

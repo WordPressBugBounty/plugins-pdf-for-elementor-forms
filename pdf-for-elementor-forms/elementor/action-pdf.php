@@ -46,6 +46,10 @@ class Superaddons_Pdf_Action_After_Submit extends \ElementorPro\Modules\Forms\Cl
 	{
 		return esc_html__('PDF Settings', 'pdf-for-elementor-forms');
 	}
+	protected function get_section_condition()
+	{
+		return ['condition' => ['submit_actions' => $this->get_name()]];
+	}
 	public function register_settings_section($widget)
 	{
 		$options_logic = array(
@@ -73,12 +77,7 @@ class Superaddons_Pdf_Action_After_Submit extends \ElementorPro\Modules\Forms\Cl
 		}
 		$widget->start_controls_section(
 			$this->get_control_id('section_sendy'),
-			[
-				'label' => $this->get_title(),
-				'condition' => [
-					'submit_actions' => $this->get_name(),
-				],
-			]
+			array_merge(['label' => $this->get_title()], $this->get_section_condition())
 		);
 		$widget->add_control(
 			$this->get_control_id('template_pdf'),
@@ -401,7 +400,18 @@ class Superaddons_Pdf9_Action_After_Submit extends Superaddons_Pdf2_Action_After
 {
 	public function get_name()
 	{
-		return 'pdf_creator3';
+		return 'pdf_creator9';
+	}
+	/** Up to 7.2.1 this action was saved with the name of PDF 3: keep showing the settings of those forms. */
+	protected function get_section_condition()
+	{
+		return ['conditions' => ['relation' => 'or', 'terms' => [
+			['name' => 'submit_actions', 'operator' => 'contains', 'value' => 'pdf_creator9'],
+			['terms' => [
+				['name' => 'submit_actions', 'operator' => 'contains', 'value' => 'pdf_creator3'],
+				['name' => 'template_pdf_9', 'operator' => '!in', 'value' => ['', '0', 0, null]],
+			]],
+		]]];
 	}
 	public function get_label()
 	{
